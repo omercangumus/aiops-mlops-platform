@@ -1,0 +1,64 @@
+# =============================================================================
+# .gitignore — Cloud Order System
+# =============================================================================
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+.venv/
+venv/
+ENV/
+
+# ---- ML Models ----
+# Model files are stored in S3, not committed to git
+*.pkl
+*.joblib
+*.h5
+*.onnx
+ml/models/*.pkl
+
+# ---- Data/Logs ----
+# Generated log files should not be committed
+data/
+*.jsonl
+logs/
+
+# ---- Terraform ----
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# ---- Docker ----
+.docker/
+
+# ---- IDE ----
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+*.log
+
+# ---- Environment ----
+.env
+.env.*
+!.env.example
