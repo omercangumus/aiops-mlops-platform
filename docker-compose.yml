@@ -1,0 +1,141 @@
+# =============================================================================
+# Docker Compose — Multi-Service Orchestration
+# =============================================================================
+#
+# ARCHITECTURAL DECISION: Why Docker Compose?
+# Docker Compose is ideal for local development and single-host deployment:
+# - Defines all services in one file
+# - Manages service dependencies (start order)
+# - Creates an isolated network for inter-service communication
+# - Easy to start/stop the entire stack with one command
+#
+# NETWORKING:
+# All services are on the same Docker network (aiops-network).
+# Services can reach each other by name (e.g., inference-service:8000)
+# instead of IP addresses. This DNS-based discovery is Container 101.
+#
+# VOLUMES:
+# - log-data: Shared volume between data-generator and ML training
+#   The generator writes logs, the training pipeline reads them.
+# - model-data: Shared volume for trained models
+#   Training pipeline writes models, inference service reads them.
+#
+# USAGE:
+#   docker-compose up -d          # Start all services
+#   docker-compose logs -f        # Follow all logs
+#   docker-compose ps             # Check service status
+#   docker-compose down           # Stop and remove containers
+# =============================================================================
+
+version: "3.8"
+
+services:
+  # ---- Data Generator Service ----
+  # Continuously generates structured JSON log events
+  data-generator:
+    build:
+      context: ./services/data-generator
+      dockerfile: Dockerfile
+    container_name: data-generator
+    restart: unless-stopped
+    environment:
+      - LOG_RATE=2.0 # 2 events per second
+      - ANOMALY_RATE=0.05 # 5% anomaly injection
+      - OUTPUT_DIR=/data/logs # Where logs are written
+      - LOG_TO_STDOUT=true # Also log to container stdout
+    volumes:
+      - log-data:/data/logs # Shared with training pipeline
+    networks:
+      - aiops-network
+    # Resource limits prevent runaway containers
+    # IMPORTANT in production to avoid noisy neighbor problems
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.1"
+          memory: 64M
+
+  # ---- Inference Service (FastAPI) ----
+  # Serves anomaly detection predictions via REST API
+  inference-service:
+    build:
+      context: ./services/inference-service
+      dockerfile: Dockerfile
+    container_name: inference-service
+    restart: unless-stopped
+    ports:
+      - "8000:8000" # API endpoint
+    environment:
+      - MODEL_DIR=/app/models # Where to find model files
+      - MODEL_FILENAME=model_latest.pkl
+      - S3_BUCKET=cloud-order-system-models
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./ml/models:/app/models # bind mount so container sees locally trained models
+    networks:
+      - aiops-network
+    depends_on:
+      - data-generator # Start after data generator
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+
+  # ---- Prometheus Monitoring ----
+  # Scrapes metrics from inference service
+  prometheus:
+    image: prom/prometheus:v2.49.0
+    container_name: prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090" # Prometheus web UI
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus # Persistent metric storage
+    networks:
+      - aiops-network
+    depends_on:
+      - inference-service
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d" # Keep 15 days of metrics
+      - "--web.enable-lifecycle" # Enable config reload via API
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+
+# ---- Volumes ----
+# Named volumes persist data across container restarts
+volumes:
+  log-data:
+    driver: local
+    name: aiops-log-data
+  model-data:
+    driver: local
+    name: aiops-model-data
+  prometheus-data:
+    driver: local
+    name: aiops-prometheus-data
+
+# ---- Networks ----
+# Custom bridge network for service-to-service communication
+networks:
+  aiops-network:
+    driver: bridge
+    name: aiops-network
