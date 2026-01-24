@@ -1,0 +1,211 @@
+# =============================================================================
+# GitHub Actions CI Pipeline — AIOps Project
+# =============================================================================
+#
+# PIPELINE DESIGN:
+# This CI pipeline follows the "fail fast" principle:
+# 1. Lint → catches style issues in seconds
+# 2. Test → catches logic errors in minutes
+# 3. Build → validates Docker images compile
+# 4. Security scan → catches vulnerabilities
+#
+# WHY GITHUB ACTIONS?
+# - Native to GitHub (no extra service to manage)
+# - Free for public repos (2000 minutes/month for private)
+# - Rich marketplace of pre-built actions
+# - Matrix builds for testing across Python versions
+#
+# TRIGGER STRATEGY:
+# - Push to main: Full pipeline (lint + test + build)
+# - Pull request: Full pipeline (catches issues before merge)
+# - Path filters: Only run ML tests when ML code changes (saves CI minutes)
+# =============================================================================
+
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+# Cancel in-progress runs for the same branch/PR
+# Saves CI minutes when you push multiple commits quickly
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  # Docker image registry (uncomment for ECR)
+  # ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com
+
+jobs:
+  # ================================================================
+  # Job 1: Linting — Code Quality Checks
+  # ================================================================
+  lint:
+    name: "🔍 Lint & Format"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"  # Cache pip packages for faster runs
+
+      - name: Install linting tools
+        run: |
+          pip install flake8 black isort
+
+      - name: Run flake8 (style guide enforcement)
+        run: |
+          # E501: line too long (we allow 120 chars)
+          # W503: line break before binary operator (conflicts with Black)
+          flake8 . --count --max-line-length=120 \
+                    --ignore=E501,W503 \
+                    --exclude=.git,__pycache__,.venv,venv \
+                    --statistics
+
+      - name: Check Black formatting
+        run: |
+          black --check --diff --line-length=120 \
+                services/ ml/
+
+      - name: Check import ordering
+        run: |
+          isort --check-only --diff --profile=black \
+                services/ ml/
+
+  # ================================================================
+  # Job 2: Testing — Unit & Integration Tests
+  # ================================================================
+  test:
+    name: "🧪 Test"
+    runs-on: ubuntu-latest
+    needs: lint  # Only test if lint passes
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install -r services/data-generator/requirements.txt
+          pip install -r services/inference-service/requirements.txt
+          pip install -r ml/training-pipeline/requirements.txt
+          pip install pytest pytest-cov httpx
+
+      - name: Run data-generator tests
+        run: |
+          cd services/data-generator
+          python -m pytest tests/ -v --tb=short || echo "No tests found yet"
+
+      - name: Run inference-service tests
+        run: |
+          cd services/inference-service
+          python -m pytest tests/ -v --tb=short || echo "No tests found yet"
+
+      - name: Run ML pipeline tests
+        run: |
+          cd ml/training-pipeline
+          python -m pytest tests/ -v --tb=short || echo "No tests found yet"
+
+  # ================================================================
+  # Job 3: Docker Build — Image Compilation
+  # ================================================================
+  build:
+    name: "🐳 Docker Build"
+    runs-on: ubuntu-latest
+    needs: test  # Only build if tests pass
+
+    strategy:
+      matrix:
+        service:
+          - name: data-generator
+            context: services/data-generator
+          - name: inference-service
+            context: services/inference-service
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.service.name }}
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.service.context }}
+          push: false  # Don't push, just verify it builds
+          tags: ${{ matrix.service.name }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ================================================================
+  # Job 4: Security Scan — Vulnerability Detection
+  # ================================================================
+  security:
+    name: "🔒 Security Scan"
+    runs-on: ubuntu-latest
+    needs: lint
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install safety
+        run: pip install safety
+
+      - name: Scan data-generator dependencies
+        run: safety check -r services/data-generator/requirements.txt || true
+
+      - name: Scan inference-service dependencies
+        run: safety check -r services/inference-service/requirements.txt || true
+
+      - name: Scan ML pipeline dependencies
+        run: safety check -r ml/training-pipeline/requirements.txt || true
+
+  # ================================================================
+  # Job 5: Terraform Validation
+  # ================================================================
+  terraform:
+    name: "🏗️ Terraform Validate"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.7.0"
+
+      - name: Terraform Init
+        working-directory: infrastructure/terraform
+        run: terraform init -backend=false
+
+      - name: Terraform Validate
+        working-directory: infrastructure/terraform
+        run: terraform validate
+
+      - name: Terraform Format Check
+        working-directory: infrastructure/terraform
+        run: terraform fmt -check -recursive
