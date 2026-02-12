@@ -1,0 +1,5 @@
+# Data Generator Service Dependencies
+# =====================================
+# We keep dependencies minimal — only what's strictly needed.
+# PRINCIPLE: Fewer dependencies = smaller attack surface + faster builds.
+python-json-logger==2.0.7

@@ -1,0 +1,81 @@
+# =============================================================================
+# Prometheus Configuration — AIOps Observability Stack
+# =============================================================================
+#
+# ARCHITECTURAL DECISION: Why Prometheus?
+# - Pull-based model: Prometheus scrapes metrics from services
+#   (vs. push-based like StatsD). Pull is preferred because:
+#   1. Service doesn't need to know about monitoring infrastructure
+#   2. Failed scrapes automatically detect down services
+#   3. Easy to add/remove targets without changing services
+#
+# - Time-series database: Efficient for metric data (timestamp + value)
+# - PromQL: Powerful query language for alerting and dashboards
+# - De facto standard for cloud-native monitoring (CNCF graduated project)
+#
+# SCRAPE INTERVAL:
+# 15s is the Prometheus default and a good balance between:
+# - Resolution: Fine enough for most operational decisions
+# - Storage: Not so frequent that it overwhelms the TSDB
+# - In high-frequency trading or real-time systems, you'd use 5s or less
+# =============================================================================
+
+global:
+  scrape_interval: 15s       # How often to scrape targets
+  evaluation_interval: 15s   # How often to evaluate alerting rules
+  scrape_timeout: 10s        # Timeout for each scrape attempt
+
+  # External labels are added to all time series and alerts
+  # when communicating with external systems (federation, Alertmanager)
+  external_labels:
+    cluster: "cloud-order-system"
+    environment: "production"
+
+# =============================================================================
+# Scrape Configurations
+# =============================================================================
+# Each scrape_config defines a set of targets and parameters for scraping.
+# NAMING CONVENTION: job_name should match the service name for easy
+# correlation between metrics and their source service.
+# =============================================================================
+
+scrape_configs:
+  # ---- Prometheus Self-Monitoring ----
+  # Prometheus exposes its own metrics (memory usage, scrape duration, etc.)
+  # BEST PRACTICE: Always monitor your monitoring system
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          service: "prometheus"
+          component: "monitoring"
+
+  # ---- Inference Service ----
+  # Scrapes our FastAPI service's /metrics endpoint
+  # This collects: request_latency, anomaly_count, error_count, etc.
+  - job_name: "inference-service"
+    metrics_path: "/metrics"   # Default, but explicit for clarity
+    scheme: "http"
+    static_configs:
+      - targets: ["inference-service:8000"]
+        labels:
+          service: "inference-service"
+          component: "ml-inference"
+          team: "mlops"
+
+    # RELABELING: Advanced Prometheus feature for manipulating labels
+    # before storing. Useful for:
+    # - Dropping high-cardinality labels
+    # - Adding environment-specific labels
+    # - Normalizing label names across services
+    # (Not used here, but documented for reference)
+
+  # ---- Node Exporter (Optional) ----
+  # Uncomment to collect host-level metrics (CPU, memory, disk, network)
+  # Requires node_exporter running on each host
+  # - job_name: "node-exporter"
+  #   static_configs:
+  #     - targets: ["node-exporter:9100"]
+  #       labels:
+  #         service: "node-exporter"
+  #         component: "infrastructure"
